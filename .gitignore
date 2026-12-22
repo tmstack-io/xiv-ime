@@ -1,0 +1,8 @@
+/build/
+/backup/
+/.toolchain/
+__pycache__/
+# makepkg
+/pkg/
+/src/
+/*.pkg.tar.*

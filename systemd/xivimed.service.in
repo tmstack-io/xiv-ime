@@ -1,0 +1,10 @@
+[Unit]
+Description=xivime daemon (connects the Wine IME module to fcitx5)
+
+[Service]
+ExecStart=@BINDIR@/xivimed
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,168 @@
+#!/bin/sh
+# xivime: put the IME module into a Wine prefix (or take it out again) and
+# run the daemon as a systemd user service.
+#
+#   xivime install     register the IME in the prefix and start the daemon;
+#                      run it again after every update of the package
+#   xivime uninstall   undo all of it; Wine falls back to its built-in IME
+#   xivime status      show what is installed and whether it is running
+#
+# Close the game before install / uninstall. Settings (environment):
+#
+#   XIVIME_PREFIX  Wine prefix to change   (default: XIVLauncher's)
+#   XIVIME_WINE    wine binary to use      (default: XIVLauncher's managed Wine)
+#   XIVIME_HKLS    keyboard layout handles to register the IME for.
+#                  Wine derives the handle from the locale: 04110411 with a
+#                  Japanese locale, 04090409 with en_US.
+#   XIVIME_APP     executable that gets msctf.dll disabled (default: the game)
+#   XIVIME_MSCTF   "keep" leaves msctf.dll alone
+#   XIVIME_DAEMON  "skip" leaves the systemd user service alone
+#   XIVIME_IME     the module to install (default: the packaged one)
+#
+# Why msctf.dll is disabled for the game: the game asks TSF for candidate
+# lists when TSF is present and ignores the IMM32 ones. Wine's TSF never
+# delivers any, so the list stays empty unless the game is made to fall back.
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+prefix=${XIVIME_PREFIX:-$HOME/.xlcore/wineprefix}
+hkls=${XIVIME_HKLS:-04110411 04090409}
+app=${XIVIME_APP:-ffxiv_dx11.exe}
+msctf=${XIVIME_MSCTF:-disable}
+daemon=${XIVIME_DAEMON:-manage}
+ime_src=${XIVIME_IME:-$here/../lib/xivime/xivime.ime}
+ime_name=xivime.ime
+ime_dst=$prefix/drive_c/windows/system32/$ime_name
+unit=xivimed.service
+layouts_key='HKLM\System\CurrentControlSet\Control\Keyboard Layouts'
+overrides_key="HKCU\\Software\\Wine\\AppDefaults\\$app\\DllOverrides"
+
+die() { echo "error: $*" >&2; exit 1; }
+
+usage() {
+    sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+    exit "${1:-2}"
+}
+
+find_wine() {
+    wine=${XIVIME_WINE:-}
+    if [ -z "$wine" ]; then
+        for candidate in "$HOME"/.xlcore/compatibilitytool/wine/*/bin/wine; do
+            [ -x "$candidate" ] && wine=$candidate
+        done
+    fi
+    [ -n "$wine" ] && [ -x "$wine" ] || die "no wine binary found (set XIVIME_WINE)"
+}
+
+# Everything that changes the prefix goes through here first.
+prepare() {
+    [ -d "$prefix/drive_c/windows/system32" ] || die "not a Wine prefix: $prefix"
+    find_wine
+    if [ "$(realpath "$prefix")" = "$(realpath "$HOME/.xlcore/wineprefix" 2>/dev/null)" ] &&
+       pgrep -f 'ffxiv_dx11\.exe' >/dev/null 2>&1; then
+        die "the game is running; close it first"
+    fi
+}
+
+run_wine() {
+    env -u DISPLAY -u WAYLAND_DISPLAY WINEPREFIX="$prefix" WINEDEBUG=-all \
+        WINEDLLOVERRIDES="mscoree,mshtml=" "$wine" "$@" >/dev/null 2>&1
+}
+
+# reg.exe starts a display-less Wine session; it must be gone before anything
+# with windows (the game) starts in this prefix, or that would join it.
+wait_for_wine_exit() {
+    WINEPREFIX="$prefix" "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+}
+
+cmd_install() {
+    prepare
+    [ -f "$ime_src" ] || die "$ime_src is missing (is the package installed? or set XIVIME_IME)"
+    if [ "$daemon" != skip ]; then
+        systemctl --user cat "$unit" >/dev/null 2>&1 || die "$unit is not installed; install the xivime package first"
+    fi
+
+    cp "$ime_src" "$ime_dst"
+    for hkl in $hkls; do
+        run_wine reg add "$layouts_key\\$hkl" /v "Ime File" /d "$ime_name" /f || die "reg add failed for $hkl"
+    done
+    if [ "$msctf" != keep ]; then
+        run_wine reg add "$overrides_key" /v msctf /t REG_SZ /d "" /f || die "reg add failed for the msctf override"
+    fi
+    wait_for_wine_exit
+    : > "$prefix/drive_c/xivime.log"
+
+    echo "installed $ime_name into $prefix (layouts: $hkls)"
+    [ "$msctf" = keep ] || echo "msctf.dll disabled for $app"
+    echo "IME log: $prefix/drive_c/xivime.log"
+
+    if [ "$daemon" != skip ]; then
+        systemctl --user daemon-reload
+        systemctl --user enable "$unit" >/dev/null 2>&1 || die "cannot enable $unit"
+        # restart: after an update the running daemon is still the old one
+        systemctl --user restart "$unit" || die "cannot start $unit"
+        sleep 0.5
+        systemctl --user is-active --quiet "$unit" || die "$unit did not stay up; see: journalctl --user -u $unit"
+        echo "daemon running as systemd user service $unit"
+    fi
+}
+
+cmd_uninstall() {
+    prepare
+    for hkl in $hkls; do
+        run_wine reg delete "$layouts_key\\$hkl" /f || true
+    done
+    run_wine reg delete "$overrides_key" /v msctf /f || true
+    wait_for_wine_exit
+    rm -f "${ime_dst:?}"
+    echo "removed $ime_name from $prefix (layouts: $hkls)"
+
+    if [ "$daemon" != skip ]; then
+        systemctl --user disable --now "$unit" >/dev/null 2>&1 || true
+        echo "stopped and disabled $unit"
+    fi
+}
+
+# Reads the prefix's files directly, so it also works while the game runs.
+cmd_status() {
+    echo "prefix: $prefix"
+    if [ ! -f "$ime_dst" ]; then
+        echo "IME module: not installed (run: xivime install)"
+    elif [ ! -f "$ime_src" ]; then
+        echo "IME module: installed"
+    elif cmp -s "$ime_src" "$ime_dst"; then
+        echo "IME module: installed, same as the packaged one"
+    else
+        echo "IME module: installed, but differs from the packaged one (run: xivime install)"
+    fi
+
+    for hkl in $hkls; do
+        if grep -A3 -F "Control\\\\Keyboard Layouts\\\\$hkl]" "$prefix/system.reg" 2>/dev/null |
+           grep -q "\"Ime File\"=\"$ime_name\""; then
+            echo "layout $hkl: registered"
+        else
+            echo "layout $hkl: not registered"
+        fi
+    done
+
+    if grep -A3 -F "AppDefaults\\\\$app\\\\DllOverrides]" "$prefix/user.reg" 2>/dev/null | grep -q '"msctf"=""'; then
+        echo "msctf.dll: disabled for $app"
+    else
+        echo "msctf.dll: not disabled for $app (the candidate list will stay empty)"
+    fi
+
+    if systemctl --user is-active --quiet "$unit" 2>/dev/null; then
+        echo "daemon: running ($unit)"
+    else
+        echo "daemon: not running (see: systemctl --user status $unit)"
+    fi
+    echo "IME log: $prefix/drive_c/xivime.log"
+}
+
+case "${1:-}" in
+install) cmd_install ;;
+uninstall) cmd_uninstall ;;
+status) cmd_status ;;
+-h | --help | help) usage 0 ;;
+*) usage 2 ;;
+esac

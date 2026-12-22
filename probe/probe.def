@@ -1,0 +1,18 @@
+LIBRARY xivime.ime
+EXPORTS
+    ImeInquire
+    ImeDestroy
+    ImeSelect
+    ImeConfigure
+    ImeEscape
+    ImeSetActiveContext
+    ImeToAsciiEx
+    NotifyIME
+    ImeRegisterWord
+    ImeUnregisterWord
+    ImeEnumRegisterWord
+    ImeSetCompositionString
+    ImeConversionList
+    ImeProcessKey
+    ImeGetRegisterWordStyle
+    ImeGetImeMenuItems

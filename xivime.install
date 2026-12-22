@@ -1,0 +1,14 @@
+post_install() {
+    echo "==> xivime: close the game, then run as your own user (not root):  xivime install"
+}
+
+post_upgrade() {
+    echo "==> xivime: close the game, then run 'xivime install' again."
+    echo "    It updates the copy of the IME in the Wine prefix and restarts the daemon."
+}
+
+pre_remove() {
+    echo "==> xivime: the IME stays registered in the Wine prefix of every user who ran 'xivime install'."
+    echo "    It does nothing without the daemon (keys pass through). To take it out, reinstall"
+    echo "    the package and run 'xivime uninstall' before removing it."
+}
